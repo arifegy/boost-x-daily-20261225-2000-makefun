@@ -1,115 +1,153 @@
-// Validator Boost-X 20261225 (make.fun) — pustaka standar saja, tanpa network.
-// Jalan: node main.ts  (exit 0 = semua cek lolos, exit 1 = ada masalah)
-// Skeleton sebelum posting: POSTS.json kosong diterima. Sesudah Arif Gas
-// dan 4 quote tayang: tepat 4 URL @Arifegy2 berbeda, id semua di atas floor.
-// Bila MAKEFUN_OUTPUT_DIR terisi, POSTS.json disalin ke folder itu.
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+// Validator Boost-X 20261225 — ditulis ulang dari spek.
+// Membaca POSTS.json dan POST_TEXTS.md dari direktori repo
+// (relatif terhadap file ini, fallback ke cwd), memvalidasi,
+// mencetak PASS/FAIL tiap cek, exit 0 hanya bila semua lolos.
+const fs = require("fs");
+const path = require("path");
 
-const here = dirname(fileURLToPath(import.meta.url));
+const PLAY_CODE = "makefun-marina-echo-cheetah";
 const FLOOR = 2134386836470653401n;
-const CODE = "makefun-marina-echo-cheetah";
-const TARGETS = [
-  "2135384093546119391",
-  "2135383758165700942",
-  "2135286977302040956",
-  "2135286657523802336",
-];
+const POST_RE = /^https:\/\/x\.com\/Arifegy2\/status\/\d+$/;
+const TARGET_RE = /^https:\/\/x\.com\/makefunai\/status\/(\d+)$/;
 
 let passed = 0;
-let failed = 0;
-function expect(label: string, condition: boolean, detail = ""): void {
-  if (condition) {
-    passed++;
-    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
-  } else {
-    failed++;
-    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
-  }
+let total = 0;
+function check(name, ok, detail) {
+  total += 1;
+  if (ok) passed += 1;
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? " — " + detail : ""}`);
+  return ok;
 }
 
-// X menghitung URL sebagai 23 karakter; "make.fun" terbaca sebagai URL.
-function weightedLength(text: string): number {
-  return [...text.replaceAll("make.fun", "x".repeat(23))].length;
+function findFile(filename) {
+  const dirs = [];
+  try {
+    if (typeof __dirname === "string" && __dirname) dirs.push(__dirname);
+  } catch (e) {}
+  dirs.push(process.cwd());
+  for (const dir of dirs) {
+    const candidate = path.join(dir, filename);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(dirs[0], filename);
 }
 
-// ---- POSTS.json
-const postsRaw = readFileSync(join(here, "POSTS.json"), "utf8");
-let posts: string[] = [];
-let postsParsed = false;
-try {
-  const parsed = JSON.parse(postsRaw);
-  if (Array.isArray(parsed?.posts)) {
-    posts = parsed.posts.map(String);
-    postsParsed = true;
+// Panjang tertimbang X sederhana: URL/domain (mis. make.fun) = 23,
+// karakter lain = 1. Tanda baca penutup kalimat sesudah domain
+// dihitung terpisah sebagai karakter biasa.
+function weightedLength(text) {
+  const urlRe =
+    /(https?:\/\/[^\s]+|www\.[^\s]+|\b[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:\/[^\s]*)?)/g;
+  let length = 0;
+  let last = 0;
+  let m;
+  while ((m = urlRe.exec(text)) !== null) {
+    length += m.index - last; // teks biasa sebelum URL/domain
+    let token = m[0];
+    let trailing = 0;
+    while (token.length > 0 && ".,!?;:)]}\"'".includes(token[token.length - 1])) {
+      token = token.slice(0, -1);
+      trailing += 1;
+    }
+    length += 23 + trailing;
+    last = m.index + m[0].length;
   }
-} catch {
-  postsParsed = false;
-}
-expect("POSTS.json JSON valid dengan array posts", postsParsed);
-expect(
-  "POSTS.json kosong (skeleton) atau tepat 4 post",
-  posts.length === 0 || posts.length === 4,
-  `dapat ${posts.length}`,
-);
-const seenIds = new Set<string>();
-posts.forEach((url, index) => {
-  const match = url.match(/^https:\/\/x\.com\/Arifegy2\/status\/(\d+)$/);
-  expect(`post ${index + 1} pola URL @Arifegy2`, match !== null, url);
-  if (match) {
-    expect(`post ${index + 1} id di atas floor`, BigInt(match[1]) > FLOOR, match[1]);
-    seenIds.add(match[1]);
-  }
-});
-if (posts.length === 4) {
-  expect("keempat id post berbeda", seenIds.size === 4, [...seenIds].join(", "));
+  length += text.length - last;
+  return length;
 }
 
-// ---- POST_TEXTS.md: 4 teks quote siap posting untuk target pool tersegar.
-const textsMd = readFileSync(join(here, "POST_TEXTS.md"), "utf8");
-const drafts = [...textsMd.matchAll(/^\s*"([^"]+)"\s*$/gm)].map((m) => m[1]);
-expect("tepat 4 teks quote", drafts.length === 4, `dapat ${drafts.length}`);
-expect(
-  "keempat teks berbeda satu sama lain",
-  new Set(drafts).size === drafts.length,
-);
-drafts.forEach((text, index) => {
-  const n = index + 1;
-  expect(`quote ${n} memuat make.fun`, text.includes("make.fun"));
-  expect(`quote ${n} memuat @makefunai`, text.includes("@makefunai"));
-  expect(
-    `quote ${n} play code sebagai kata terakhir`,
-    text.trimEnd().endsWith(CODE),
+function main() {
+  // --- POSTS.json ---
+  let posts = null;
+  try {
+    const raw = fs.readFileSync(findFile("POSTS.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    posts = Array.isArray(parsed) ? parsed : parsed.posts;
+    check("POSTS.json terbaca dan berisi array posts", Array.isArray(posts));
+  } catch (e) {
+    check("POSTS.json terbaca dan berisi array posts", false, String(e.message || e));
+  }
+  if (!Array.isArray(posts)) posts = [];
+
+  check("tepat 4 post URL", posts.length === 4, `ditemukan ${posts.length}`);
+  posts.forEach((url, i) => {
+    check(
+      `post ${i + 1} format https://x.com/Arifegy2/status/<digits>`,
+      typeof url === "string" && POST_RE.test(url),
+      String(url)
+    );
+  });
+  check("post URL unik", new Set(posts).size === posts.length);
+
+  // ID post wajib strictly increasing sesuai urutan posting.
+  const postIds = posts.map((url) => {
+    const m = typeof url === "string" ? /\/status\/(\d+)$/.exec(url) : null;
+    return m ? BigInt(m[1]) : null;
+  });
+  const strictlyIncreasing =
+    postIds.length === 4 &&
+    postIds.every((id) => id !== null) &&
+    postIds.every((id, i) => i === 0 || id > postIds[i - 1]);
+  check(
+    "4 ID post strictly increasing sesuai urutan posting",
+    strictlyIncreasing,
+    postIds.map((id) => (id === null ? "invalid" : id.toString())).join(" < ")
   );
-  const weighted = weightedLength(text);
-  expect(`quote ${n} panjang tertimbang X ≤280`, weighted <= 280, `${weighted}/280`);
-});
 
-// Target pool yang disebut harus persis set tersegar di atas floor.
-const mentioned = new Set(
-  [...textsMd.matchAll(/x\.com\/makefunai\/status\/(\d+)/g)].map((m) => m[1]),
-);
-expect(
-  "target pool persis set yang sah",
-  mentioned.size === TARGETS.length && TARGETS.every((t) => mentioned.has(t)),
-  [...mentioned].join(", ") || "tidak ada",
-);
-for (const target of TARGETS) {
-  expect(`target ${target} di atas floor`, BigInt(target) > FLOOR);
+  // --- POST_TEXTS.md ---
+  let md = "";
+  try {
+    md = fs.readFileSync(findFile("POST_TEXTS.md"), "utf8");
+    check("POST_TEXTS.md terbaca", md.length > 0);
+  } catch (e) {
+    check("POST_TEXTS.md terbaca", false, String(e.message || e));
+  }
+
+  const targets = [];
+  const targetRe = /https:\/\/x\.com\/makefunai\/status\/\d+/g;
+  let tm;
+  while ((tm = targetRe.exec(md)) !== null) targets.push(tm[0]);
+
+  check("tepat 4 target quote @makefunai", targets.length === 4, `ditemukan ${targets.length}`);
+  targets.forEach((url, i) => {
+    const m = TARGET_RE.exec(url);
+    check(
+      `target ${i + 1} format https://x.com/makefunai/status/<digits>`,
+      m !== null,
+      url
+    );
+    check(
+      `target ${i + 1} di atas floor ${FLOOR.toString()}`,
+      m !== null && BigInt(m[1]) > FLOOR,
+      url
+    );
+  });
+  check("target quote unik", new Set(targets).size === targets.length);
+
+  // --- Teks quote dalam tanda kutip ---
+  const texts = [];
+  const textRe = /"([^"]+)"/g;
+  let qm;
+  while ((qm = textRe.exec(md)) !== null) texts.push(qm[1].trim());
+
+  check("tepat 4 teks quote", texts.length === 4, `ditemukan ${texts.length}`);
+  texts.forEach((text, i) => {
+    check(`teks ${i + 1} mengandung "make.fun"`, text.includes("make.fun"));
+    check(`teks ${i + 1} mengandung "@makefunai"`, text.includes("@makefunai"));
+    const words = text.split(/\s+/).filter(Boolean);
+    const lastWord = words.length ? words[words.length - 1] : "";
+    check(
+      `teks ${i + 1} kata terakhir persis play code`,
+      lastWord === PLAY_CODE,
+      `kata terakhir: ${lastWord}`
+    );
+    const wl = weightedLength(text);
+    check(`teks ${i + 1} panjang tertimbang X <= 280`, wl <= 280, `tertimbang ${wl}`);
+  });
+  check("teks quote unik antar post", new Set(texts).size === texts.length);
+
+  console.log(`${passed}/${total} PASS`);
+  process.exit(passed === total && total > 0 ? 0 : 1);
 }
 
-// ---- Salin POSTS.json ke output bila diminta harness.
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR;
-if (outputDir) {
-  mkdirSync(outputDir, { recursive: true });
-  copyFileSync(join(here, "POSTS.json"), join(outputDir, "POSTS.json"));
-  expect("POSTS.json tersalin ke MAKEFUN_OUTPUT_DIR", true, outputDir);
-}
-
-console.log(
-  failed === 0
-    ? `\nALL CHECKS PASS (${passed}/${passed + failed}) — Boost-X 20261225 entry is valid.`
-    : `\n${failed} CHECK(S) FAILED (${passed}/${passed + failed} passed) — Boost-X 20261225 entry is INVALID.`,
-);
-process.exit(failed === 0 ? 0 : 1);
+main();
